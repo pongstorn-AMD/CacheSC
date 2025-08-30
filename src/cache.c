@@ -28,11 +28,13 @@
  */
 
 #include "cache.h"
+#include <sys/mman.h>
 
 
 // local functions
 int cache_ds_sanity_check(cache_ctx *ctx, cacheline *head);
 cacheline *build_cache_ds(cache_ctx *ctx, cacheline **cacheline_ptr_arr);
+cacheline *build_cache_ds_PM(cache_ctx *ctx, cacheline **cl_ptr_arr);
 void build_randomized_list_for_cache_set(cache_ctx *ctx, cacheline **cacheline_ptr_arr);
 cacheline **allocate_cache_ds(cache_ctx *ctx);
 void allocate_cache_ds_phys(cache_ctx *ctx, cacheline **cl_ptr_arr);
@@ -49,12 +51,35 @@ bool has_collision(cache_ctx *ctx, cacheline *cl_candidate, cacheline *cache_set
 void finish_identifying_groups(cache_ctx *ctx, cacheline **cache_set_ds_ptrs,
     cacheline **cls_to_del, uint32_t *cache_group);
 
+   
+void print_physical_address(cache_ctx *ctx, cacheline **cl_ptr_arr, uint32_t num) {
+    uint32_t target_set = 10;
+    uint32_t line_cnt = 0;
+    uintptr_t paddr,vaddr;
+//    for (uint32_t i = 0; i < ctx->nr_of_cachelines; ++i) {
+    for (uint32_t i = 0; i < num; ++i) {
+        cacheline* vaddr = cl_ptr_arr[i];
+        if (vaddr->cache_set == target_set) {
+            line_cnt += 1;
+            if(get_phys_addr(&paddr, (uintptr_t) vaddr) == 0) {
+                printf("PM:PM phys addr 0x%016lx for virt addr 0x%016lx\n", paddr,(uintptr_t)vaddr);
+            } else {
+                printf("PM:PM can't find phys addr for 0x%016lx\n", (uintptr_t)vaddr);
+            }
+        }
+    }
+
+    if (line_cnt != ctx->associativity)
+        printf("PM:PM only found %d for target set %d\n", line_cnt, target_set);
+}
+
 
 /*
  * Initialises the complete cache data structure for the given context
  */
 cacheline *prepare_cache_ds(cache_ctx *ctx) {
     cacheline **cacheline_ptr_arr = allocate_cache_ds(ctx);
+    print_physical_address(ctx, cacheline_ptr_arr, ctx->nr_of_cachelines);
 
     cacheline *cache_ds = build_cache_ds(ctx, cacheline_ptr_arr);
     assert(!cache_ds_sanity_check(ctx, cache_ds));
@@ -140,6 +165,163 @@ cacheline *prepare_cache_set_ds(cache_ctx *ctx, uint32_t *sets, uint32_t sets_le
     return cache_set_ds;
 }
 
+void* alloc_huge_page() {
+    void *huge_page_ptr;
+
+    // Allocate an anonymous huge page
+    huge_page_ptr = mmap(NULL, HUGE_PAGE_SIZE,
+                         PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB,
+                         -1, 0);
+
+    if (huge_page_ptr == MAP_FAILED) {
+        perror("mmap failed to allocate huge page");
+        exit(1);
+    }
+    return huge_page_ptr;
+}
+
+// must be allocated by calling mmap
+void free_huge_page(void* huge_page_ptr) {
+    #ifdef PM_VERBOSE        
+    printf("PM:PM free_huge_page virt addr 0x%16p\n",huge_page_ptr);
+    #endif
+    // Unmap the huge page when no longer needed
+    if (munmap(huge_page_ptr, HUGE_PAGE_SIZE) == -1) {
+        perror("munmap failed");
+        exit(1);
+    }
+}
+
+void print_phys_addr_of(uintptr_t vaddr) {
+    uintptr_t paddr;
+    if(get_phys_addr(&paddr, (uintptr_t) vaddr) == 0) {
+        printf("PM:PM print_phys_addr_of phys addr 0x%016lx for virt addr 0x%016lx\n", paddr,(uintptr_t)vaddr);
+    } else {
+        printf("PM:PM print_phys_addr_of can't find phys addr for 0x%016lx\n", (uintptr_t)vaddr);
+    }
+}
+
+/*
+ * Allocate a data structure that fills the target L2 set.
+ */
+cacheline **allocate_cache_ds_PM(cache_ctx *ctx, uint32_t target_set, void ***pages_to_del) {
+    // also do the job of allocate_cache_ds_phys_priv
+    uint32_t num_page = 10;
+    cacheline** page_arr;
+    cacheline **cl_ptr_arr;
+    uint32_t i,j,idx;
+    uintptr_t paddr,vaddr;
+    cacheline *page_0,*page_1;
+
+    page_arr = (cacheline **) malloc(num_page * sizeof(cacheline *));
+
+    // need one more line for victim
+    cl_ptr_arr = (cacheline **) malloc((ctx->associativity +1) * sizeof(cacheline *));
+    assert(cl_ptr_arr);
+
+    for (i = 0; i < num_page; i++) {
+        cacheline * page = (cacheline*) alloc_huge_page();
+        page[0].cache_set = 0; 
+//        print_phys_addr_of((uintptr_t) page);
+        page_arr[i]=page;
+    }
+
+    // pick 2 pages whose physical address differ only on the 22 bit 
+    bool found = false;
+    for (i = 0; (i < num_page) && !found; i++) {
+        get_phys_addr(&paddr, (uintptr_t) page_arr[i]);
+        bool ref = (paddr >> 17) & 1;
+        for (j = i+1; j < num_page; j++) {
+            get_phys_addr(&paddr, (uintptr_t) page_arr[j]);
+            bool tbit = (paddr >> 17) & 1;
+            if (tbit == ref) {
+                page_0 = page_arr[i];
+                page_1 = page_arr[j];
+                page_arr[i] = NULL;
+                page_arr[j] = NULL;
+                found = true;
+                break;
+            }
+
+        }
+    }
+    printf("PM:PM select these 2 pages\n");
+    print_phys_addr_of((uintptr_t) page_1);
+    print_phys_addr_of((uintptr_t) page_0);
+
+    // select the lines for conflict set
+    assert(ctx->associativity<=16);
+    for (i = 0; i < ctx->associativity; i++) {
+        idx = i << (17 - 6); // 6 is to take into account size of cacheline
+        vaddr = (uintptr_t)(page_0 + idx);//((uintptr_t)page_0 | idx);
+        cl_ptr_arr[i] = page_0 + idx;
+
+        #ifdef PM_VERBOSE        
+        printf("PM:PM i %d\n",i);
+        print_phys_addr_of((uintptr_t) vaddr);
+        #endif
+    }
+
+    cl_ptr_arr[i] = page_1; //for victim
+
+
+    // free unused pages
+    for (i = 0; i < num_page; i++) {
+        if (page_arr[i]!=NULL)
+            free_huge_page(page_arr[i]);
+    }
+
+    // insert unused block to the chain
+    void ** p_to_del = (void **) malloc(3 * sizeof(void *));
+    p_to_del[0] = page_0;
+    p_to_del[1] = page_1;
+    p_to_del[2] = NULL;
+    printf("PM:PM push this pages to be deleted later\n");
+    print_phys_addr_of((uintptr_t) p_to_del[0]);
+    print_phys_addr_of((uintptr_t) p_to_del[1]);
+    *pages_to_del = p_to_del;
+
+
+//    // TODO remove
+//    free_huge_page(page_0);
+//    free_huge_page(page_1);
+
+    return cl_ptr_arr;
+}
+
+/*
+ * Initialises the complete cache data structure for the given context
+ */
+cacheline **prepare_cache_ds_PM(cache_ctx *ctx, uint32_t target_set, void ***pages_to_del) {
+    cacheline **cacheline_ptr_arr = allocate_cache_ds_PM(ctx, target_set, pages_to_del);
+//    printf("PM:PM after allocate_cache_ds_PM\n");
+//    print_physical_address(ctx, cacheline_ptr_arr,ctx->associativity);
+    printf("PM:PM conflict set for set %d\n", target_set);
+    for (int i = 0; i < ctx->associativity; i++) {
+        print_phys_addr_of((uintptr_t) cacheline_ptr_arr[i]);
+        printf("  prev ");
+        print_phys_addr_of((uintptr_t) cacheline_ptr_arr[i]->prev);
+        printf("  next ");
+        print_phys_addr_of((uintptr_t) cacheline_ptr_arr[i]->next);
+    }
+
+    //cacheline *cache_ds = build_cache_ds(ctx, cacheline_ptr_arr);
+    cacheline *cache_ds = build_cache_ds_PM(ctx, cacheline_ptr_arr);
+    //assert(!cache_ds_sanity_check(ctx, cache_ds));
+//    printf("PM:PM after build_cache_ds_PM\n");
+//    print_physical_address(ctx, (cacheline**)cache_ds,ctx->associativity);
+
+    return (cacheline**) cache_ds;
+}
+
+cacheline *build_cache_ds_PM(cache_ctx *ctx, cacheline **cl_ptr_arr) {
+    // there is only one set
+    build_randomized_list_for_cache_set(ctx, cl_ptr_arr);
+    return (cacheline*) cl_ptr_arr;
+}
+
+
 /*
  * Allocate a data structure that fills the complete cache, i.e. consisting
  * of `associativity` many cache lines for each cache set.
@@ -147,10 +329,10 @@ cacheline *prepare_cache_set_ds(cache_ctx *ctx, uint32_t *sets, uint32_t sets_le
 cacheline **allocate_cache_ds(cache_ctx *ctx) {
     cacheline **cl_ptr_arr;
 
-    cl_ptr_arr = (cacheline **) malloc(ctx->nr_of_cachelines * sizeof(cacheline *));
-    assert(cl_ptr_arr);
-
     if (ctx->addressing == VIRTUAL) {
+        cl_ptr_arr = (cacheline **) malloc(ctx->nr_of_cachelines * sizeof(cacheline *));
+        assert(cl_ptr_arr);
+
         // For virtual addressing, allocating a consecutive chunk of memory is enough
         cacheline *cl_arr = (cacheline *) aligned_alloc(PAGE_SIZE, ctx->cache_size);
         assert(cl_arr);
@@ -161,6 +343,7 @@ cacheline **allocate_cache_ds(cache_ctx *ctx) {
         }
     }
     else if (ctx->addressing == PHYSICAL) {
+        printf("PM:PM allocate_cache_ds physical\n");
         allocate_cache_ds_phys(ctx, cl_ptr_arr);
     }
 
@@ -196,36 +379,60 @@ void allocate_cache_ds_phys(cache_ctx *ctx, cacheline **cl_ptr_arr) {
 
 /*
  * With privileges, collision detection can just count the lines per set
+ * ctx        is the cache config
+ * cl_ptr_arr is an array of lines used in any set. 
+ *            The number of entries equal the total number of lins in the cache. But, I don't know why? 
+ * cls_to_del is the chain of pointer to allocated blocks that are not used
+ * Invarients:
+ * 
  */
+// TODO: It seems that the function return when the total number of lines recoreded into cl_ptr_arr 
+//        equal the total number of lines in the cahce. However, there is no guarantee that  
 void allocate_cache_ds_phys_priv(cache_ctx *ctx, cacheline **cl_ptr_arr,
     cacheline **cls_to_del)
 {
     cacheline *cl_candidates;
     uint32_t i;
     uint32_t cl_ptr_idx         = 0;
+    // to store the number of lines discovered for each set
+    // TODO: Where this is freed?
     uint32_t *cnt_lines_per_set = (uint32_t *) calloc(ctx->sets, sizeof(uint32_t));
     assert(cnt_lines_per_set);
 
+    printf("PM:PM allocate_cache_ds_phys_priv\n");
+
     while (cl_ptr_idx < ctx->nr_of_cachelines) {
-        cl_candidates = (cacheline *) aligned_alloc(PAGE_SIZE, PAGE_SIZE);
+        cl_candidates = (cacheline *) aligned_alloc(PAGE_SIZE, PAGE_SIZE); // get 4kB, 4k page aligned
         assert(cl_candidates);
         memset(cl_candidates, 0, PAGE_SIZE);
 
+        // TODO: this condition is not necessary and wrong. 
+        // Why would we filter only by the first one because other lines inside the page can be useful!
+
+        // if the head of the allocated block can be useful, collect every line in the block.
+        // there is no guarantee that every set will have enough line when the function return.
+        // That is because many lines in a block may map to the same index while each of the line is counted
+        // toward the exist criteria.
         if (cnt_lines_per_set[get_phys_cache_set(ctx, cl_candidates)]
-            < ctx->associativity)
+            < ctx->associativity) // not enough number of line for this index
         {
-            for (i = 0; i < CACHE_GROUP_SIZE; ++i) {
+            // annotate each line in the newly alloced page
+            for (i = 0; i < CACHE_GROUP_SIZE; ++i) {// for each line in the alloced page
                 cl_candidates[i].cache_set = get_phys_cache_set(ctx, cl_candidates + i);
+                cnt_lines_per_set[cl_candidates[i].cache_set] += 1;
+
                 cl_ptr_arr[cl_ptr_idx]     = cl_candidates + i;
                 cl_ptr_idx++;
-                cnt_lines_per_set[cl_candidates[i].cache_set] += 1;
             }
         }
         else {
+            // insert unused block to the chain
             cl_candidates->prev = *cls_to_del;
             *cls_to_del         = cl_candidates;
         }
     }
+
+    free(cnt_lines_per_set);
 }
 
 /*
@@ -580,6 +787,8 @@ cacheline *build_cache_ds(cache_ctx *ctx, cacheline **cl_ptr_arr) {
     uint32_t set_len = ctx->associativity;
 
     // Build ptr list sorted by sets
+    // PM:PM cl_ptr_arr_sorted has nr_of_cachelines entries, set by set. each set has #way entries. 
+    // PM:PM put nr_of_cachelines line in the right set in cl_ptr_arr_sorted 
     uint32_t idx_curr_set, set_offset;
     for (uint32_t i = 0; i < ctx->nr_of_cachelines; ++i) {
         set_offset      = cl_ptr_arr[i]->cache_set * set_len;
@@ -588,33 +797,36 @@ cacheline *build_cache_ds(cache_ctx *ctx, cacheline **cl_ptr_arr) {
         cl_ptr_arr_sorted[set_offset + idx_curr_set] = cl_ptr_arr[i];
         idx_per_set[cl_ptr_arr[i]->cache_set] += 1;
     }
+    free(idx_per_set);
 
-    // Build doubly linked list for every set
+    // Build doubly linked list for every set and shuffle within the set
     for (uint32_t set = 0; set < ctx->sets; ++set) {
         set_offset = set * set_len;
         build_randomized_list_for_cache_set(ctx, cl_ptr_arr_sorted + set_offset);
     }
 
     // Relink the sets among each other
-    uint32_t *idx_map = (uint32_t *) malloc(ctx->sets * sizeof(uint32_t));
-    assert(idx_map);
-    gen_random_indices(idx_map, ctx->sets);
 
-    cacheline *curr_cl = cl_ptr_arr_sorted[idx_map[0] * set_len]->prev;
-    cacheline *next_cl;
+    cacheline *cache_ds = NULL;
+    {
+        uint32_t *idx_map = (uint32_t *) malloc(ctx->sets * sizeof(uint32_t));
+        assert(idx_map);
+        gen_random_indices(idx_map, ctx->sets);
 
-    for (uint16_t i = 0; i < ctx->sets; ++i) {
-        curr_cl->next       = cl_ptr_arr_sorted[idx_map[(i + 1) % ctx->sets] * set_len];
-        next_cl             = curr_cl->next->prev;
-        curr_cl->next->prev = curr_cl;
-        curr_cl             = next_cl;
+        cacheline *curr_cl = cl_ptr_arr_sorted[idx_map[0] * set_len]->prev;
+        cacheline *next_cl;
+
+        for (uint16_t i = 0; i < ctx->sets; ++i) {
+            curr_cl->next       = cl_ptr_arr_sorted[idx_map[(i + 1) % ctx->sets] * set_len];
+            next_cl             = curr_cl->next->prev;
+            curr_cl->next->prev = curr_cl;
+            curr_cl             = next_cl;
+        }
+
+        cache_ds = cl_ptr_arr_sorted[idx_map[0] * set_len];
+        free(cl_ptr_arr_sorted);
+        free(idx_map);
     }
-
-    cacheline *cache_ds = cl_ptr_arr_sorted[idx_map[0] * set_len];
-
-    free(cl_ptr_arr_sorted);
-    free(idx_per_set);
-    free(idx_map);
 
     return cache_ds;
 }
@@ -631,6 +843,7 @@ void build_randomized_list_for_cache_set(cache_ctx *ctx, cacheline **cacheline_p
 
     cacheline *curr_cl;
     for (uint16_t i = 0; i < len; ++i) {
+        // PM:PM populate linked based on the idx_map
         curr_cl         = cacheline_ptr_arr[idx_map[i]];
         curr_cl->next   = cacheline_ptr_arr[idx_map[(i + 1) % len]];
         curr_cl->prev   = cacheline_ptr_arr[idx_map[(len - 1 + i) % len]];

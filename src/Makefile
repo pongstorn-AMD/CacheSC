@@ -9,7 +9,7 @@ LIBHEADERS  := cachesc.h io.h asm.h cache_types.h device_conf.h \
 LIBOBJS     := $(LIBSRCS:.c=.o)
 
 CC          := gcc
-CFLAGS      := -std=gnu99 -O1 -Winline
+CFLAGS      := -std=gnu99 -g -O1 -Winline
 CURR_PATH	:= $(realpath $(dir $(realpath $(firstword $(MAKEFILE_LIST)))))
 
 ifeq ($(INST_PATH),)

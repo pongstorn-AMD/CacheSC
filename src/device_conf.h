@@ -29,6 +29,10 @@
 #ifndef HEADER_DEVICE_CONF_H
 #define HEADER_DEVICE_CONF_H
 
+// only single-eviction-hp is tested to work with 
+#define HUGE_PAGE_SIZE (1 << 21) // 2 MiB
+#define USE_HUGE_PAGE 1
+
 // General settings
 #define PAGE_SIZE 4096
 #define PROCESSOR_FREQ 2900000000
@@ -40,19 +44,38 @@
 // Addressing:
 // - virtual:   0
 // - physical:  1
+//#define L1_ADDRESSING 0
+//#define L1_SETS 64
+//#define L1_ASSOCIATIVITY 8
+//#define L1_ACCESS_TIME 4
+//
+//#define L2_ADDRESSING 1
+//#define L2_SETS 32
+//#define L2_ASSOCIATIVITY 16
+//#define L2_ACCESS_TIME 12
+//
+//#define L3_ADDRESSING 1
+//#define L3_SETS 4096
+//#define L3_ASSOCIATIVITY 16
+//#define L3_ACCESS_TIME 30
+
+// zen4
+// 32KB
 #define L1_ADDRESSING 0
 #define L1_SETS 64
 #define L1_ASSOCIATIVITY 8
 #define L1_ACCESS_TIME 4
 
+//1MB
 #define L2_ADDRESSING 1
-#define L2_SETS 512
-#define L2_ASSOCIATIVITY 8
-#define L2_ACCESS_TIME 12
+#define L2_SETS 2048
+//#define L2_ASSOCIATIVITY 8
+#define L2_ASSOCIATIVITY 16
+#define L2_ACCESS_TIME 14
 
 #define L3_ADDRESSING 1
-#define L3_SETS 4096
+#define L3_SETS 4096 // not updated
 #define L3_ASSOCIATIVITY 16
-#define L3_ACCESS_TIME 30
+#define L3_ACCESS_TIME 50
 
 #endif // HEADER_DEVICE_CONF_H

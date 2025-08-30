@@ -29,6 +29,7 @@
 
 #ifndef HEADER_CACHE_H
 #define HEADER_CACHE_H
+//#define PM_VERBOSE
 
 #ifndef _GNU_SOURCE
     #define _GNU_SOURCE
@@ -50,7 +51,10 @@
 #include "l2_asm.h"
 #include "util.h"
 
+void free_huge_page(void* huge_page_ptr);
+void print_phys_addr_of(uintptr_t vaddr);
 cacheline *prepare_cache_ds(cache_ctx *ctx);
+cacheline **prepare_cache_ds_PM(cache_ctx *ctx, uint32_t target_set, void ***pages_to_del);
 cacheline *prepare_cache_set_ds(cache_ctx *ctx, uint32_t *sets, uint32_t sets_len);
 void release_cache_ds(cache_ctx *ctx, cacheline *cl);
 void release_cache_set_ds(cache_ctx *ctx, cacheline *cache_set_ds);
@@ -146,10 +150,18 @@ static inline cacheline *prime(cacheline *head) {
  *             B) An evicted set is L3_ACCESS_TIME - L2_ACCESS_TIME slower
  */
 static inline cacheline *prime_rev(cacheline *head) {
+    uint32_t target_set = 10;
+    uintptr_t paddr;
+
     cacheline *curr_cl = head;
 
     cpuid();
     do {
+        #ifdef PM_VERBOSE        
+        if(get_phys_addr(&paddr, (uintptr_t) curr_cl) == 0) 
+            printf("PM:PM prime_rev phys addr 0x%016lx for virt addr 0x%016lx idx %d\n", paddr,(uintptr_t)curr_cl,curr_cl->cache_set);
+        #endif
+
         curr_cl = curr_cl->prev;
         mfence();
     } while(curr_cl != head);
@@ -203,9 +215,15 @@ static inline cacheline *probe_cacheset(cache_level cl, cacheline *curr_cl) {
  */
 static inline cacheline *probe(cache_level cl, cacheline *head) {
     cacheline *curr_cs = head;
+    uintptr_t paddr;
 
     do {
         curr_cs = probe_cacheset(cl, curr_cs);
+        #ifdef PM_VERBOSE        
+        if(get_phys_addr(&paddr, (uintptr_t) curr_cs) == 0) 
+            printf("PM:PM probe phys addr 0x%016lx for virt addr 0x%016lx idx %d\n", paddr,(uintptr_t)curr_cs,curr_cs->cache_set);
+        #endif
+
     } while(__builtin_expect(curr_cs != head, 1));
 
     return curr_cs->next;

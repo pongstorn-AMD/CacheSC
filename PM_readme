@@ -1,0 +1,12 @@
+Description of the code by Pongstorn Maidee
+
+ds denotes a linked list whose node point to a memory location. The memory location is used for priming and probing.
+ds is used to represent a chain of memory access. Each node will store the address for the memory reference. This structure is used to avoid an obvious pattern to trigger prefetching.
+
+src/cache.c
+allocate_cache_ds allocate ds structure. For physical index cache, allocate_cache_ds_phys is used to call allocate_cache_ds_phys_priv for priviledge execution (with sudo). 
+
+allocate_cache_ds_phys_priv 
+
+
+cacheline  will physically occupy 64B with padding. It contains  [*prev,idx,flags,time,*next]

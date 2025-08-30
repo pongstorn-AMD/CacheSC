@@ -22,25 +22,27 @@ ifeq ($(ARGON_LIB),)
     ARGON_LIB = /usr/lib/x86_64-linux-gnu
 endif
 
-CFLAGS  += -std=gnu99 -D_ISOC11_SOURCE=1 -O1 -Winline
+#CFLAGS  += -std=gnu99 -D_ISOC11_SOURCE=1 -O1 -Winline
+CFLAGS  += -std=gnu99 -D_ISOC11_SOURCE=1 -g -O1 -Winline
 
 ## CacheSC
 CFLAGS  += -I$(INST_PATH)/include
 LDFLAGS += -L$(INST_PATH)/lib
 LDLIBS  += -lcachesc
 
-## OpenSSL
-CFLAGS  += -I$(OPENSSL_INCL)
-LDFLAGS += -L$(OPENSSL_LIB)
-LDLIBS  += -lcrypto
-
-## Argon2
-CFLAGS  += -I$(ARGON_INCL)
-LDFLAGS += -L$(ARGON_LIB) -static
-LDLIBS  += -largon2 -pthread
+### OpenSSL
+#CFLAGS  += -I$(OPENSSL_INCL)
+#LDFLAGS += -L$(OPENSSL_LIB)
+#LDLIBS  += -lcrypto
+#
+### Argon2
+#CFLAGS  += -I$(ARGON_INCL)
+#LDFLAGS += -L$(ARGON_LIB) -static
+#LDLIBS  += -largon2 -pthread
 
 CC	:= gcc
-OUT := single-eviction openssl-aes-cbc argon2d-attacker argon2d-victim
+#OUT := single-eviction openssl-aes-cbc argon2d-attacker argon2d-victim
+OUT := single-eviction
 
 ifneq ($(NORMALIZE),)
     CFLAGS += -DNORMALIZE=$(NORMALIZE)
