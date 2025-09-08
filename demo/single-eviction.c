@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
     // this can take a while.
     //cacheline *cache_ds = prepare_cache_ds(ctx);
     void **pages_to_del = NULL; // a null-terminate array conataining ptr to page to be deleted.
-    cacheline ** conflict_vic = prepare_cache_ds_PM(ctx,TARGET_SET,&pages_to_del);
+    cacheline ** conflict_vic = prepare_cache_ds_PM_1G(ctx,TARGET_SET,&pages_to_del);
     cacheline *victim_ptr = conflict_vic[ctx->associativity];
     cacheline *cache_ds = (cacheline *) conflict_vic[0];
 
@@ -177,7 +177,7 @@ int main(int argc, char **argv) {
     void **p_to_del = pages_to_del;
     while (*p_to_del != NULL) {
         print_phys_addr_of((uintptr_t) *p_to_del);
-        free_huge_page(*p_to_del);
+        free_1G_page(*p_to_del);
         p_to_del +=1;
     }
     free(pages_to_del);

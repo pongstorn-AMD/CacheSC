@@ -30,7 +30,8 @@
 #define HEADER_DEVICE_CONF_H
 
 // only single-eviction-hp is tested to work with 
-#define HUGE_PAGE_SIZE (1 << 21) // 2 MiB
+#define TWO_MB (1 << 21) // 2 MB
+#define ONE_GB (1 << 30) // 1 GB
 #define USE_HUGE_PAGE 1
 
 // General settings

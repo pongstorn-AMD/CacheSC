@@ -165,11 +165,11 @@ cacheline *prepare_cache_set_ds(cache_ctx *ctx, uint32_t *sets, uint32_t sets_le
     return cache_set_ds;
 }
 
-void* alloc_huge_page() {
+void* alloc_huge_page(uint64_t page_size) {
     void *huge_page_ptr;
 
     // Allocate an anonymous huge page
-    huge_page_ptr = mmap(NULL, HUGE_PAGE_SIZE,
+    huge_page_ptr = mmap(NULL, page_size,
                          PROT_READ | PROT_WRITE,
                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB,
                          -1, 0);
@@ -180,17 +180,29 @@ void* alloc_huge_page() {
     }
     return huge_page_ptr;
 }
+void* alloc_1G_page() {
+    return alloc_huge_page(ONE_GB);
+}
+void* alloc_2M_page() {
+    return alloc_huge_page(TWO_MB);
+}
 
 // must be allocated by calling mmap
-void free_huge_page(void* huge_page_ptr) {
+void free_huge_page(void* huge_page_ptr, uint64_t page_size) {
     #ifdef PM_VERBOSE        
     printf("PM:PM free_huge_page virt addr 0x%16p\n",huge_page_ptr);
     #endif
     // Unmap the huge page when no longer needed
-    if (munmap(huge_page_ptr, HUGE_PAGE_SIZE) == -1) {
+    if (munmap(huge_page_ptr, page_size) == -1) {
         perror("munmap failed");
         exit(1);
     }
+}
+void free_1G_page(void* huge_page_ptr) {
+    free_huge_page(huge_page_ptr, ONE_GB);
+}
+void free_2M_page(void* huge_page_ptr) {
+    free_huge_page(huge_page_ptr, TWO_MB);
 }
 
 void print_phys_addr_of(uintptr_t vaddr) {
@@ -221,7 +233,7 @@ cacheline **allocate_cache_ds_PM(cache_ctx *ctx, uint32_t target_set, void ***pa
     assert(cl_ptr_arr);
 
     for (i = 0; i < num_page; i++) {
-        cacheline * page = (cacheline*) alloc_huge_page();
+        cacheline * page = (cacheline*) alloc_2M_page();
         page[0].cache_set = 0; 
 //        print_phys_addr_of((uintptr_t) page);
         page_arr[i]=page;
@@ -269,7 +281,7 @@ cacheline **allocate_cache_ds_PM(cache_ctx *ctx, uint32_t target_set, void ***pa
     // free unused pages
     for (i = 0; i < num_page; i++) {
         if (page_arr[i]!=NULL)
-            free_huge_page(page_arr[i]);
+            free_2M_page(page_arr[i]);
     }
 
     // insert unused block to the chain
@@ -289,12 +301,75 @@ cacheline **allocate_cache_ds_PM(cache_ctx *ctx, uint32_t target_set, void ***pa
 
     return cl_ptr_arr;
 }
+cacheline **allocate_cache_ds_PM_1G(cache_ctx *ctx, uint32_t target_set, void ***pages_to_del) {
+    // also do the job of allocate_cache_ds_phys_priv
+    cacheline **cl_ptr_arr;
+    uint32_t i,idx;
+    uintptr_t vaddr;
 
+
+    // need one more line for victim
+    cl_ptr_arr = (cacheline **) malloc((ctx->associativity +1) * sizeof(cacheline *));
+    assert(cl_ptr_arr);
+
+    cacheline * page_0 = (cacheline*) alloc_1G_page();
+    page_0->cache_set = 0; 
+
+    printf("PM:PM allocate 1G page\n");
+    print_phys_addr_of((uintptr_t) page_0);
+
+    // select the lines for conflict set
+    assert(ctx->associativity<=16);
+    for (i = 0; i <= ctx->associativity; i++) { // one more for victim
+        idx = i << (17 - 6); // 6 is to take into account size of cacheline
+        vaddr = (uintptr_t)(page_0 + idx);//((uintptr_t)page_0 | idx);
+        cl_ptr_arr[i] = page_0 + idx;
+
+        #ifdef PM_VERBOSE        
+        printf("PM:PM i %d\n",i);
+        print_phys_addr_of((uintptr_t) vaddr);
+        #endif
+    }
+
+    // insert unused block to the chain
+    void ** p_to_del = (void **) malloc(2 * sizeof(void *));
+    p_to_del[0] = page_0;
+    p_to_del[1] = NULL;
+    printf("PM:PM push this pages to be deleted later\n");
+    print_phys_addr_of((uintptr_t) p_to_del[0]);
+    *pages_to_del = p_to_del;
+
+
+    return cl_ptr_arr;
+}
 /*
  * Initialises the complete cache data structure for the given context
  */
 cacheline **prepare_cache_ds_PM(cache_ctx *ctx, uint32_t target_set, void ***pages_to_del) {
     cacheline **cacheline_ptr_arr = allocate_cache_ds_PM(ctx, target_set, pages_to_del);
+//    printf("PM:PM after allocate_cache_ds_PM\n");
+//    print_physical_address(ctx, cacheline_ptr_arr,ctx->associativity);
+    printf("PM:PM conflict set for set %d\n", target_set);
+    for (int i = 0; i < ctx->associativity; i++) {
+        print_phys_addr_of((uintptr_t) cacheline_ptr_arr[i]);
+        printf("  prev ");
+        print_phys_addr_of((uintptr_t) cacheline_ptr_arr[i]->prev);
+        printf("  next ");
+        print_phys_addr_of((uintptr_t) cacheline_ptr_arr[i]->next);
+    }
+
+    //cacheline *cache_ds = build_cache_ds(ctx, cacheline_ptr_arr);
+    cacheline *cache_ds = build_cache_ds_PM(ctx, cacheline_ptr_arr);
+    //assert(!cache_ds_sanity_check(ctx, cache_ds));
+//    printf("PM:PM after build_cache_ds_PM\n");
+//    print_physical_address(ctx, (cacheline**)cache_ds,ctx->associativity);
+
+    return (cacheline**) cache_ds;
+}
+cacheline **prepare_cache_ds_PM_1G(cache_ctx *ctx, uint32_t target_set, void ***pages_to_del) {
+    cacheline **cacheline_ptr_arr = allocate_cache_ds_PM_1G(ctx, target_set, pages_to_del);
+
+    // same content as in prepare_cache_ds_PM
 //    printf("PM:PM after allocate_cache_ds_PM\n");
 //    print_physical_address(ctx, cacheline_ptr_arr,ctx->associativity);
     printf("PM:PM conflict set for set %d\n", target_set);

@@ -23,7 +23,7 @@ ifeq ($(ARGON_LIB),)
 endif
 
 #CFLAGS  += -std=gnu99 -D_ISOC11_SOURCE=1 -O1 -Winline
-CFLAGS  += -std=gnu99 -D_ISOC11_SOURCE=1 -g -O1 -Winline
+CFLAGS  += -std=gnu99 -D_ISOC11_SOURCE=1 -g -O1 -Winline -no-pie
 
 ## CacheSC
 CFLAGS  += -I$(INST_PATH)/include

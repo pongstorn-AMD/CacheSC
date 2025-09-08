@@ -51,10 +51,12 @@
 #include "l2_asm.h"
 #include "util.h"
 
-void free_huge_page(void* huge_page_ptr);
+void free_huge_page(void* huge_page_ptr, uint64_t page_size);
+void free_1G_page(void* huge_page_ptr);
 void print_phys_addr_of(uintptr_t vaddr);
 cacheline *prepare_cache_ds(cache_ctx *ctx);
 cacheline **prepare_cache_ds_PM(cache_ctx *ctx, uint32_t target_set, void ***pages_to_del);
+cacheline **prepare_cache_ds_PM_1G(cache_ctx *ctx, uint32_t target_set, void ***pages_to_del);
 cacheline *prepare_cache_set_ds(cache_ctx *ctx, uint32_t *sets, uint32_t sets_len);
 void release_cache_ds(cache_ctx *ctx, cacheline *cl);
 void release_cache_set_ds(cache_ctx *ctx, cacheline *cache_set_ds);
